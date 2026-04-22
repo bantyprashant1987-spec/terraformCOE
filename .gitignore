@@ -1,0 +1,63 @@
+# Terraform files
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+.terraform/
+.terraform.lock.hcl
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Temporary files
+*.tmp
+*.bak
+*.backup
+temp/
+tmp/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+
+# Node
+node_modules/
+npm-debug.log
+
+# AWS
+.aws/
+aws-credentials.txt
+credentials
+
+# CI/CD
+.github/workflows/secrets.yml
+.gitlab-ci-variables.yml
+
+# Logs
+*.log
+logs/
+
+# Keep these tracked
+!terraform.tfvars.example
+!.gitkeep

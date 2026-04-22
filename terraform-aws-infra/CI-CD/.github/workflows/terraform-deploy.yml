@@ -1,0 +1,146 @@
+name: Terraform Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment (dev/stg/prod/dr)'
+        required: true
+        default: 'dev'
+        type: choice
+        options:
+          - dev
+          - stg
+          - staging
+          - prod
+          - production
+          - dr
+      region:
+        description: 'AWS Region'
+        required: false
+        default: 'ap-south-1'
+        type: string
+      project:
+        description: 'Project Name'
+        required: false
+        default: 'acme'
+        type: string
+      action:
+        description: 'Terraform Action'
+        required: true
+        default: 'plan'
+        type: choice
+        options:
+          - init
+          - validate
+          - plan
+          - apply
+          - destroy
+      region_code:
+        description: 'Region Code (auto if empty)'
+        required: false
+        default: ''
+        type: string
+      vpc_cidr:
+        description: 'VPC CIDR Block'
+        required: false
+        default: '10.0.0.0/16'
+        type: string
+      backend_bucket:
+        description: 'Backend Bucket Name (auto if empty)'
+        required: false
+        default: ''
+        type: string
+
+env:
+  TERRAFORM_VERSION: '1.7.0'
+  AWS_DEFAULT_REGION: ${{ github.event.inputs.region || 'ap-south-1' }}
+
+jobs:
+  terraform:
+    name: Terraform ${{ github.event.inputs.action }}
+    runs-on: ubuntu-latest
+    
+    permissions:
+      contents: read
+      pull-requests: write
+    
+    # Require approval for prod/destroy
+    environment:
+      name: ${{ github.event.inputs.environment }}
+      ${{ if contains(fromJSON('["prod", "production", "dr"]'), github.event.inputs.environment) }}: true
+      ${{ if contains(github.event.inputs.action, 'destroy') }}: true
+    
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+      
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+      
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_DEFAULT_REGION }}
+      
+      - name: Display Configuration
+        run: |
+          echo "=========================================="
+          echo "Terraform Deployment Configuration"
+          echo "=========================================="
+          echo "Environment:   ${{ github.event.inputs.environment }}"
+          echo "Region:        ${{ github.event.inputs.region || 'ap-south-1' }}"
+          echo "Project:       ${{ github.event.inputs.project || 'acme' }}"
+          echo "Action:        ${{ github.event.inputs.action }}"
+          echo "Region Code:   ${{ github.event.inputs.region_code || 'auto' }}"
+          echo "VPC CIDR:      ${{ github.event.inputs.vpc_cidr || '10.0.0.0/16' }}"
+          echo "Backend:       ${{ github.event.inputs.backend_bucket || 'auto' }}"
+          echo "=========================================="
+      
+      - name: Run Terraform
+        working-directory: terraform-aws-infra/project
+        run: |
+          chmod +x ./deploy.sh
+          ./deploy.sh \
+            --environment "${{ github.event.inputs.environment }}" \
+            --region "${{ github.event.inputs.region || 'ap-south-1' }}" \
+            --project "${{ github.event.inputs.project || 'acme' }}" \
+            --action "${{ github.event.inputs.action }}" \
+            ${{ github.event.inputs.region_code && format('--region-code {0}', github.event.inputs.region_code) || '' }} \
+            ${{ github.event.inputs.vpc_cidr && format('--vpc-cidr {0}', github.event.inputs.vpc_cidr) || '' }} \
+            ${{ github.event.inputs.backend_bucket && format('--backend-bucket {0}', github.event.inputs.backend_bucket) || '' }}
+      
+      - name: Output Results
+        if: always()
+        working-directory: terraform-aws-infra/project
+        run: |
+          if [ "${{ github.event.inputs.action }}" != "destroy" ]; then
+            echo "Getting deployment outputs..."
+            ./deploy.sh \
+              --environment "${{ github.event.inputs.environment }}" \
+              --region "${{ github.event.inputs.region || 'ap-south-1' }}" \
+              --project "${{ github.event.inputs.project || 'acme' }}" \
+              --action "output"
+          fi
+
+  notify:
+    name: Notify Status
+    runs-on: ubuntu-latest
+    needs: terraform
+    if: always()
+    
+    steps:
+      - name: Deployment Status
+        run: |
+          if [ "${{ needs.terraform.result }}" == "success" ]; then
+            echo "✅ Terraform ${{ github.event.inputs.action }} completed successfully"
+            echo "Environment: ${{ github.event.inputs.environment }}"
+            echo "Region: ${{ github.event.inputs.region || 'ap-south-1' }}"
+            exit 0
+          else
+            echo "❌ Terraform ${{ github.event.inputs.action }} failed"
+            exit 1
+          fi

@@ -1,0 +1,222 @@
+stages:
+  - validate
+  - plan
+  - apply
+  - destroy
+
+variables:
+  TERRAFORM_VERSION: "1.7.0"
+  AWS_DEFAULT_REGION: "${CI_COMMIT_REF_SLUG}"
+  TF_ROOT: "${CI_PROJECT_DIR}/terraform-aws-infra/project"
+
+before_script:
+  - cd ${TF_ROOT}
+  - chmod +x ./deploy.sh
+  - echo "=== Terraform Deployment Configuration ==="
+  - echo "Environment: ${ENVIRONMENT:-dev}"
+  - echo "Region: ${AWS_REGION:-ap-south-1}"
+  - echo "Project: ${PROJECT_NAME:-acme}"
+  - echo "Action: ${CI_JOB_NAME}"
+  - echo "======================================"
+
+# Validate stage - run on every push
+validate:
+  stage: validate
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT:-dev}" \
+        --region "${AWS_REGION:-ap-south-1}" \
+        --project "${PROJECT_NAME:-acme}" \
+        --action "validate"
+  only:
+    - merge_requests
+    - main
+    - develop
+
+# Plan for Dev (automatic)
+plan:dev:
+  stage: plan
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "dev"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "plan"
+  artifacts:
+    paths:
+      - ${TF_ROOT}/.terraform/
+      - ${TF_ROOT}/tfplan
+    expire_in: 7 days
+  only:
+    - merge_requests
+    - develop
+
+# Plan for Staging
+plan:staging:
+  stage: plan
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "stg"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "plan"
+  artifacts:
+    paths:
+      - ${TF_ROOT}/.terraform/
+      - ${TF_ROOT}/tfplan
+    expire_in: 7 days
+  when: manual
+  only:
+    - main
+
+# Plan for Production
+plan:production:
+  stage: plan
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "prod"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "plan"
+  artifacts:
+    paths:
+      - ${TF_ROOT}/.terraform/
+      - ${TF_ROOT}/tfplan
+    expire_in: 7 days
+  when: manual
+  only:
+    - main
+
+# Apply for Dev (automatic from develop branch)
+apply:dev:
+  stage: apply
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "dev"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "apply"
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "output"
+  when: manual
+  only:
+    - develop
+  environment:
+    name: development
+    deployment_tier: development
+
+# Apply for Staging (requires manual trigger)
+apply:staging:
+  stage: apply
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "stg"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "apply"
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "output"
+  when: manual
+  only:
+    - main
+  environment:
+    name: staging
+    deployment_tier: staging
+
+# Apply for Production (requires manual trigger + approval)
+apply:production:
+  stage: apply
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "prod"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - echo "⚠️ Deploying to PRODUCTION"
+    - sleep 5
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "apply"
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "output"
+  when: manual
+  only:
+    - main
+  environment:
+    name: production
+    deployment_tier: production
+
+# Destroy Dev (manual only)
+destroy:dev:
+  stage: destroy
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "dev"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - echo "⚠️ Destroying DEV infrastructure"
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "destroy"
+  when: manual
+  only:
+    - develop
+
+# Destroy Staging (manual only)
+destroy:staging:
+  stage: destroy
+  image: hashicorp/terraform:${TERRAFORM_VERSION}
+  variables:
+    ENVIRONMENT: "stg"
+    AWS_REGION: "ap-south-1"
+    PROJECT_NAME: "acme"
+  script:
+    - echo "⚠️ Destroying STAGING infrastructure"
+    - ./deploy.sh \
+        --environment "${ENVIRONMENT}" \
+        --region "${AWS_REGION}" \
+        --project "${PROJECT_NAME}" \
+        --action "destroy"
+  when: manual
+  only:
+    - main

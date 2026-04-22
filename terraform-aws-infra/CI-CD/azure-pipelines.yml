@@ -1,0 +1,240 @@
+trigger:
+  - main
+  - develop
+
+pr:
+  - main
+  - develop
+
+pool:
+  vmImage: 'ubuntu-latest'
+
+variables:
+  TERRAFORM_VERSION: '1.7.0'
+  TF_ROOT: '$(System.DefaultWorkingDirectory)/terraform-aws-infra/project'
+
+parameters:
+  - name: environment
+    displayName: 'Environment'
+    type: string
+    default: 'dev'
+    values:
+      - dev
+      - stg
+      - staging
+      - prod
+      - production
+      - dr
+  
+  - name: region
+    displayName: 'AWS Region'
+    type: string
+    default: 'ap-south-1'
+    values:
+      - ap-south-1
+      - us-east-1
+      - us-west-2
+      - eu-west-1
+      - eu-central-1
+      - ap-southeast-1
+      - ap-northeast-1
+  
+  - name: project
+    displayName: 'Project Name'
+    type: string
+    default: 'acme'
+  
+  - name: action
+    displayName: 'Terraform Action'
+    type: string
+    default: 'plan'
+    values:
+      - init
+      - validate
+      - plan
+      - apply
+      - destroy
+      - refresh
+      - output
+  
+  - name: vpcCidr
+    displayName: 'VPC CIDR Block'
+    type: string
+    default: '10.0.0.0/16'
+
+stages:
+  - stage: Validate
+    displayName: 'Validate Configuration'
+    jobs:
+      - job: TerraformValidate
+        displayName: 'Terraform Validate'
+        steps:
+          - task: UsePythonVersion@0
+            inputs:
+              versionSpec: '3.x'
+            displayName: 'Use Python 3.x'
+          
+          - script: |
+              curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo apt-key add -
+              sudo apt-add-repository "deb [arch=amd64] https://apt.releases.hashicorp.com $(lsb_release -cs) main"
+              sudo apt-get update && sudo apt-get install terraform=$(TERRAFORM_VERSION)
+            displayName: 'Install Terraform'
+          
+          - script: |
+              echo "=========================================="
+              echo "Configuration"
+              echo "=========================================="
+              echo "Environment:   ${{ parameters.environment }}"
+              echo "Region:        ${{ parameters.region }}"
+              echo "Project:       ${{ parameters.project }}"
+              echo "Action:        ${{ parameters.action }}"
+              echo "VPC CIDR:      ${{ parameters.vpcCidr }}"
+              echo "=========================================="
+            displayName: 'Display Configuration'
+          
+          - script: |
+              cd $(TF_ROOT)
+              chmod +x ./deploy.sh
+              ./deploy.sh \
+                --environment "${{ parameters.environment }}" \
+                --region "${{ parameters.region }}" \
+                --project "${{ parameters.project }}" \
+                --action "validate"
+            displayName: 'Validate Terraform'
+            condition: ne('${{ parameters.action }}', 'apply')
+
+  - stage: Plan
+    displayName: 'Plan Infrastructure'
+    dependsOn: Validate
+    condition: succeeded()
+    jobs:
+      - job: TerraformPlan
+        displayName: 'Terraform Plan'
+        steps:
+          - script: |
+              curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo apt-key add -
+              sudo apt-add-repository "deb [arch=amd64] https://apt.releases.hashicorp.com $(lsb_release -cs) main"
+              sudo apt-get update && sudo apt-get install terraform=$(TERRAFORM_VERSION)
+            displayName: 'Install Terraform'
+          
+          - task: AWSShellScript@1
+            inputs:
+              awsCredentials: '$(AWS_SERVICE_CONNECTION)'
+              regionName: '${{ parameters.region }}'
+              scriptType: 'inline'
+              inlineScript: |
+                cd $(TF_ROOT)
+                chmod +x ./deploy.sh
+                ./deploy.sh \
+                  --environment "${{ parameters.environment }}" \
+                  --region "${{ parameters.region }}" \
+                  --project "${{ parameters.project }}" \
+                  --action "plan" \
+                  --vpc-cidr "${{ parameters.vpcCidr }}"
+            displayName: 'Plan Terraform'
+          
+          - publish: $(TF_ROOT)
+            artifact: 'terraform-plan'
+            displayName: 'Publish Plan Artifacts'
+
+  - stage: Apply
+    displayName: 'Apply Infrastructure'
+    dependsOn: Plan
+    condition: and(succeeded(), eq('${{ parameters.action }}', 'apply'))
+    jobs:
+      - deployment: TerraformApply
+        displayName: 'Terraform Apply - ${{ parameters.environment }}'
+        environment:
+          name: '${{ parameters.environment }}'
+          resourceType: VirtualMachine
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: |
+                    curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo apt-key add -
+                    sudo apt-add-repository "deb [arch=amd64] https://apt.releases.hashicorp.com $(lsb_release -cs) main"
+                    sudo apt-get update && sudo apt-get install terraform=$(TERRAFORM_VERSION)
+                  displayName: 'Install Terraform'
+                
+                - task: AWSShellScript@1
+                  inputs:
+                    awsCredentials: '$(AWS_SERVICE_CONNECTION)'
+                    regionName: '${{ parameters.region }}'
+                    scriptType: 'inline'
+                    inlineScript: |
+                      cd $(TF_ROOT)
+                      chmod +x ./deploy.sh
+                      
+                      echo "⚠️  Applying Terraform configuration"
+                      echo "Environment: ${{ parameters.environment }}"
+                      echo "Region: ${{ parameters.region }}"
+                      
+                      ./deploy.sh \
+                        --environment "${{ parameters.environment }}" \
+                        --region "${{ parameters.region }}" \
+                        --project "${{ parameters.project }}" \
+                        --action "apply" \
+                        --vpc-cidr "${{ parameters.vpcCidr }}"
+                      
+                      echo "✅ Apply completed"
+                  displayName: 'Apply Terraform'
+                
+                - task: AWSShellScript@1
+                  inputs:
+                    awsCredentials: '$(AWS_SERVICE_CONNECTION)'
+                    regionName: '${{ parameters.region }}'
+                    scriptType: 'inline'
+                    inlineScript: |
+                      cd $(TF_ROOT)
+                      chmod +x ./deploy.sh
+                      ./deploy.sh \
+                        --environment "${{ parameters.environment }}" \
+                        --region "${{ parameters.region }}" \
+                        --project "${{ parameters.project }}" \
+                        --action "output"
+                  displayName: 'Get Outputs'
+
+  - stage: Destroy
+    displayName: 'Destroy Infrastructure'
+    dependsOn: []
+    condition: eq('${{ parameters.action }}', 'destroy')
+    jobs:
+      - deployment: TerraformDestroy
+        displayName: 'Terraform Destroy - ${{ parameters.environment }}'
+        environment:
+          name: 'destroy-${{ parameters.environment }}'
+          resourceType: VirtualMachine
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - script: |
+                    curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo apt-key add -
+                    sudo apt-add-repository "deb [arch=amd64] https://apt.releases.hashicorp.com $(lsb_release -cs) main"
+                    sudo apt-get update && sudo apt-get install terraform=$(TERRAFORM_VERSION)
+                  displayName: 'Install Terraform'
+                
+                - task: AWSShellScript@1
+                  inputs:
+                    awsCredentials: '$(AWS_SERVICE_CONNECTION)'
+                    regionName: '${{ parameters.region }}'
+                    scriptType: 'inline'
+                    inlineScript: |
+                      cd $(TF_ROOT)
+                      chmod +x ./deploy.sh
+                      
+                      echo "⚠️  DESTROYING infrastructure"
+                      echo "Environment: ${{ parameters.environment }}"
+                      echo "Region: ${{ parameters.region }}"
+                      echo "Waiting 10 seconds..."
+                      sleep 10
+                      
+                      ./deploy.sh \
+                        --environment "${{ parameters.environment }}" \
+                        --region "${{ parameters.region }}" \
+                        --project "${{ parameters.project }}" \
+                        --action "destroy"
+                      
+                      echo "✅ Destroy completed"
+                  displayName: 'Destroy Infrastructure'

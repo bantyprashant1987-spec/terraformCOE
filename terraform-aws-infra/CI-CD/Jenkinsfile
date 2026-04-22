@@ -1,0 +1,309 @@
+pipeline {
+    agent any
+    
+    parameters {
+        choice(
+            name: 'ENVIRONMENT',
+            choices: ['dev', 'stg', 'staging', 'prod', 'production', 'dr'],
+            description: 'Environment to deploy to'
+        )
+        string(
+            name: 'REGION',
+            defaultValue: 'ap-south-1',
+            description: 'AWS Region'
+        )
+        string(
+            name: 'PROJECT',
+            defaultValue: 'acme',
+            description: 'Project/Company Name'
+        )
+        choice(
+            name: 'ACTION',
+            choices: ['init', 'validate', 'plan', 'apply', 'destroy', 'refresh', 'output'],
+            description: 'Terraform Action'
+        )
+        string(
+            name: 'REGION_CODE',
+            defaultValue: '',
+            description: 'Region code (auto if empty, e.g., aps1, use1)'
+        )
+        string(
+            name: 'VPC_CIDR',
+            defaultValue: '10.0.0.0/16',
+            description: 'VPC CIDR Block'
+        )
+        string(
+            name: 'BACKEND_BUCKET',
+            defaultValue: '',
+            description: 'Backend bucket name (auto if empty)'
+        )
+    }
+    
+    environment {
+        TERRAFORM_VERSION = '1.7.0'
+        TF_ROOT = "${WORKSPACE}/terraform-aws-infra/project"
+        AWS_DEFAULT_REGION = "${params.REGION}"
+        AWS_CREDENTIALS = credentials('aws-credentials')
+    }
+    
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '30'))
+        disableConcurrentBuilds()
+        timestamps()
+        timeout(time: 1, unit: 'HOURS')
+    }
+    
+    stages {
+        stage('Display Configuration') {
+            steps {
+                script {
+                    echo "=========================================="
+                    echo "Terraform Deployment Configuration"
+                    echo "=========================================="
+                    echo "Environment:   ${params.ENVIRONMENT}"
+                    echo "Region:        ${params.REGION}"
+                    echo "Project:       ${params.PROJECT}"
+                    echo "Action:        ${params.ACTION}"
+                    echo "Region Code:   ${params.REGION_CODE ?: 'auto'}"
+                    echo "VPC CIDR:      ${params.VPC_CIDR}"
+                    echo "Backend:       ${params.BACKEND_BUCKET ?: 'auto'}"
+                    echo "=========================================="
+                }
+            }
+        }
+        
+        stage('Checkout') {
+            steps {
+                checkout scm
+                script {
+                    echo "Repository checked out"
+                    sh 'ls -la'
+                }
+            }
+        }
+        
+        stage('Setup Terraform') {
+            steps {
+                script {
+                    sh '''
+                        echo "Installing Terraform ${TERRAFORM_VERSION}..."
+                        
+                        # Detect OS
+                        if [[ "$OSTYPE" == "linux-gnu"* ]]; then
+                            curl -fsSL https://apt.releases.hashicorp.com/gpg | sudo apt-key add -
+                            sudo apt-add-repository "deb [arch=amd64] https://apt.releases.hashicorp.com $(lsb_release -cs) main"
+                            sudo apt-get update && sudo apt-get install -y terraform=${TERRAFORM_VERSION}
+                        elif [[ "$OSTYPE" == "darwin"* ]]; then
+                            brew install terraform@${TERRAFORM_VERSION}
+                        fi
+                        
+                        terraform --version
+                        chmod +x ${TF_ROOT}/deploy.sh
+                    '''
+                }
+            }
+        }
+        
+        stage('Validate') {
+            when {
+                expression { params.ACTION != 'destroy' }
+            }
+            steps {
+                script {
+                    sh '''
+                        cd ${TF_ROOT}
+                        ./deploy.sh \
+                            --environment "${ENVIRONMENT}" \
+                            --region "${REGION}" \
+                            --project "${PROJECT}" \
+                            --action "validate"
+                    '''
+                }
+            }
+        }
+        
+        stage('Plan') {
+            when {
+                expression { params.ACTION in ['plan', 'apply'] }
+            }
+            steps {
+                script {
+                    sh '''
+                        cd ${TF_ROOT}
+                        
+                        DEPLOY_CMD="./deploy.sh \
+                            --environment \"${ENVIRONMENT}\" \
+                            --region \"${REGION}\" \
+                            --project \"${PROJECT}\" \
+                            --action \"plan\""
+                        
+                        if [ -n "${REGION_CODE}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --region-code \"${REGION_CODE}\""
+                        fi
+                        
+                        if [ -n "${VPC_CIDR}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --vpc-cidr \"${VPC_CIDR}\""
+                        fi
+                        
+                        if [ -n "${BACKEND_BUCKET}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --backend-bucket \"${BACKEND_BUCKET}\""
+                        fi
+                        
+                        eval $DEPLOY_CMD
+                    '''
+                }
+            }
+        }
+        
+        stage('Approve Apply') {
+            when {
+                expression { 
+                    params.ACTION == 'apply' && 
+                    params.ENVIRONMENT in ['prod', 'production', 'dr']
+                }
+            }
+            steps {
+                script {
+                    def userInput = input(
+                        id: 'apply-confirm',
+                        message: "Apply to ${params.ENVIRONMENT}?",
+                        ok: 'Deploy',
+                        submitter: 'terraform-admins'
+                    )
+                }
+            }
+        }
+        
+        stage('Apply') {
+            when {
+                expression { params.ACTION in ['apply', 'init'] }
+            }
+            steps {
+                script {
+                    sh '''
+                        cd ${TF_ROOT}
+                        
+                        echo "⚠️ Applying Terraform configuration"
+                        echo "Environment: ${ENVIRONMENT}"
+                        echo "Region: ${REGION}"
+                        
+                        DEPLOY_CMD="./deploy.sh \
+                            --environment \"${ENVIRONMENT}\" \
+                            --region \"${REGION}\" \
+                            --project \"${PROJECT}\" \
+                            --action \"${ACTION}\""
+                        
+                        if [ -n "${REGION_CODE}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --region-code \"${REGION_CODE}\""
+                        fi
+                        
+                        if [ -n "${VPC_CIDR}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --vpc-cidr \"${VPC_CIDR}\""
+                        fi
+                        
+                        if [ -n "${BACKEND_BUCKET}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --backend-bucket \"${BACKEND_BUCKET}\""
+                        fi
+                        
+                        eval $DEPLOY_CMD
+                        
+                        echo "✅ Apply completed"
+                    '''
+                }
+            }
+        }
+        
+        stage('Output') {
+            when {
+                expression { 
+                    params.ACTION in ['apply', 'output'] && 
+                    params.ACTION != 'destroy'
+                }
+            }
+            steps {
+                script {
+                    sh '''
+                        cd ${TF_ROOT}
+                        
+                        ./deploy.sh \
+                            --environment "${ENVIRONMENT}" \
+                            --region "${REGION}" \
+                            --project "${PROJECT}" \
+                            --action "output"
+                    '''
+                }
+            }
+        }
+        
+        stage('Approve Destroy') {
+            when {
+                expression { params.ACTION == 'destroy' }
+            }
+            steps {
+                script {
+                    echo "⚠️⚠️⚠️ DESTROYING ${params.ENVIRONMENT} INFRASTRUCTURE ⚠️⚠️⚠️"
+                    
+                    timeout(time: 1, unit: 'HOURS') {
+                        def userInput = input(
+                            id: 'destroy-confirm',
+                            message: "DESTROY ${params.ENVIRONMENT}? This cannot be undone!",
+                            ok: 'DESTROY',
+                            submitter: 'terraform-admins'
+                        )
+                    }
+                }
+            }
+        }
+        
+        stage('Destroy') {
+            when {
+                expression { params.ACTION == 'destroy' }
+            }
+            steps {
+                script {
+                    sh '''
+                        cd ${TF_ROOT}
+                        
+                        echo "⚠️ DESTROYING Terraform infrastructure"
+                        echo "Environment: ${ENVIRONMENT}"
+                        echo "Region: ${REGION}"
+                        echo "Waiting 10 seconds..."
+                        sleep 10
+                        
+                        DEPLOY_CMD="./deploy.sh \
+                            --environment \"${ENVIRONMENT}\" \
+                            --region \"${REGION}\" \
+                            --project \"${PROJECT}\" \
+                            --action \"destroy\""
+                        
+                        if [ -n "${REGION_CODE}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --region-code \"${REGION_CODE}\""
+                        fi
+                        
+                        if [ -n "${BACKEND_BUCKET}" ]; then
+                            DEPLOY_CMD="$DEPLOY_CMD --backend-bucket \"${BACKEND_BUCKET}\""
+                        fi
+                        
+                        eval $DEPLOY_CMD
+                        
+                        echo "✅ Destroy completed"
+                    '''
+                }
+            }
+        }
+    }
+    
+    post {
+        success {
+            echo "✅ Pipeline completed successfully"
+            // Add notifications here (Slack, email, etc.)
+        }
+        failure {
+            echo "❌ Pipeline failed"
+            // Add notifications here
+        }
+        always {
+            cleanWs()
+        }
+    }
+}
