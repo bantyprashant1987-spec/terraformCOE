@@ -148,3 +148,44 @@ variable "region_code_map" {
     "ap-northeast-1" = "apne1"
   }
 }
+
+# ============================================================================
+# AIRFLOW VARIABLES
+# ============================================================================
+# Configure Airflow instances and ALB mapping
+
+variable "enable_airflow" {
+  description = "Enable Airflow instances in private subnets"
+  type        = bool
+  default     = false
+}
+
+variable "airflow_instance_count" {
+  description = "Number of Airflow instances to create (distributed across AZs)"
+  type        = number
+  default     = 2
+  validation {
+    condition     = var.airflow_instance_count >= 1 && var.airflow_instance_count <= 10
+    error_message = "Airflow instance count must be between 1 and 10"
+  }
+}
+
+variable "airflow_instance_type" {
+  description = "EC2 instance type for Airflow (t3.medium, t3.large, m5.large, etc.)"
+  type        = string
+  default     = "t3.medium"
+  validation {
+    condition     = can(regex("^[a-z][0-9][a-z]\\.[a-z0-9]+$", var.airflow_instance_type))
+    error_message = "Instance type must be valid (e.g., t3.medium, m5.large)"
+  }
+}
+
+variable "airflow_port" {
+  description = "Port on which Airflow listens (default: 8080)"
+  type        = number
+  default     = 8080
+  validation {
+    condition     = var.airflow_port > 0 && var.airflow_port <= 65535
+    error_message = "Port must be between 1 and 65535"
+  }
+}
